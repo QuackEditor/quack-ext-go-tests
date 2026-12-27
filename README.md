@@ -8,13 +8,13 @@ Run a Go package, a file or a single subtest from Quack. See failures first, jum
 
 ## Install
 
-**In development.** Use a local build of [Quack](https://github.com/QuackEditor/quack) with extension API 2 and its matching `quack-ext`. The extension runs in local projects.
+Use [Quack 0.36.0](https://github.com/QuackEditor/Quack/releases/tag/v0.36.0) or later with a local project. Go Tests requires extension API 2.
 
-1. Clone the repository with `git clone https://github.com/QuackEditor/quack-ext-go-tests.git`.
-2. Open a project in Quack. In the command palette (`Ctrl+Shift+P`), choose **Extensions: Load Folder** and select `quack-ext-go-tests`.
-3. Search for **Go Tests** in the palette. Review the permissions the first time you run a command in this project.
+1. Open **Settings → Extensions**, search for **Go Tests** (`quack.go-tests`) and choose **Install**.
+2. Open the command palette with `Ctrl+Shift+P` and type **Go Tests**.
+3. Choose a command and review the permissions the first time you use it in each project.
 
-After the directory release, search **Settings → Extensions** for **Go Tests** (`quack.go-tests`) and choose **Install**.
+You can also run **Extensions: Install from Git** and paste `https://github.com/QuackEditor/quack-ext-go-tests.git`.
 
 ## Try a failing subtest
 
@@ -79,7 +79,7 @@ If the saved file differs at the cursor or the runner cannot identify a unique t
 
 ## Develop
 
-From this checkout, with Bun and Quack’s `quack-ext` on your PATH, run the following commands.
+Clone the repository and choose **Extensions: Load Folder** to try local changes. From this checkout, with Bun and Quack’s `quack-ext` on your PATH, run the following commands.
 
 ```sh
 bun install --frozen-lockfile
