@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128" role="img">
+  <title>Go Tests</title>
+  <defs>
+    <linearGradient id="tile" x2="0.35" y2="1">
+      <stop stop-color="#29344d"/>
+      <stop offset="1" stop-color="#101421"/>
+    </linearGradient>
+    <linearGradient id="ink" x1="0.2" y1="0" x2="0.7" y2="1">
+      <stop stop-color="#85f9ff"/>
+      <stop offset="1" stop-color="#00abea"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="31" fill="url(#tile)" stroke="#404a64" stroke-width="2"/>
+  <path d="M56 31Q56 24 63 28L109 57Q119 64 109 71L63 100Q56 104 56 97Z" fill="url(#ink)"/>
+  <path d="M18 64H42 M29 46H43 M29 82H43" stroke="#90eeff" stroke-width="7" stroke-linecap="round"/>
+  <path d="M67 64L74 71L87 56" fill="none" stroke="#152336" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,16 +1,137 @@
-import { commands, documents, ui } from "quack"
-import { countWords } from "./words"
+import { project } from 'quack'
+import type { CommandContext, ExecResult, Problem } from 'quack'
+import { endsAt, expand, lineSpan, mask, register } from './runner'
+import type { Case, Job } from './runner'
+
+function single(path: string, name: string): Job {
+  return { program: 'one', label: name, target: { path, names: name.split('/') } }
+}
+
+// Keep the entire package in the build. Passing only the _test.go file
+// would omit the code under test and helpers from neighboring files.
+export async function fromFile(ctx: CommandContext, file: string, text: string,
+  line?: number): Promise<Job | undefined>
+{
+  if (!file.endsWith('_test.go')) throw new Error('Open a Go _test.go file')
+  const path = file.slice(0, file.lastIndexOf('/') + 1).replace(/\/$/, '') || '.'
+  const code = mask(text)
+  const declarations = Array.from(
+    code.matchAll(/^\s*func\s+((?:Test|Fuzz)(?:[^\sa-z(][^\s(]*)?|Example[^\s(]*)\s*\([^)]*\)\s*\{/gm),
+  )
+    .filter(m => m[1] !== 'TestMain')
+  if (!declarations.length) throw new Error('No tests found in ' + file)
+  const job = { program: 'file', label: file, target: { path, names: declarations.map(m => m[1]!) } }
+  if (line === undefined) return job
+  const [start, end] = lineSpan(text, line)
+  const current = declarations.find(m => {
+    const brace = m.index! + m[0].length - 1
+    return m.index! + m[0].indexOf('func') <= end && endsAt(code, brace, '{', '}') >= start
+  })
+  if (!current) return expand(ctx, 'The cursor is outside a test', job)
+  let name = current[1]!
+  const body = current.index! + current[0].length
+  const seen = new Set<string>()
+  let parentEnd = code.length
+  for (const match of code.slice(body, endsAt(code, body - 1, '{', '}')).matchAll(/\.Run\s*\(/g)) {
+    const open = body + match.index! + match[0].length - 1
+    const literal = /^\s*"([^"\\]+)"\s*,/.exec(text.slice(open + 1))?.[1]?.replace(/\s/g, '_')
+    const duplicate = literal && seen.has(literal)
+    if (literal) seen.add(literal)
+    if (open > end || endsAt(code, open, '(', ')') < start) continue
+    if (open >= parentEnd) return expand(ctx, 'Several subtests share this line', single(path, current[1]!))
+    parentEnd = endsAt(code, open, '(', ')')
+    if (!literal || duplicate || literal.includes('/')) {
+      return expand(ctx, 'Cannot isolate this subtest', single(path, name))
+    }
+    name += '/' + literal
+  }
+  return single(path, name)
+}
+
+function diagnostic(log: string, dir?: string): Problem | undefined {
+  for (const line of log.split('\n')) {
+    const m = /^\s*(.+?\.go):(\d+):(?:(\d+):)?\s*(.+)/.exec(line)
+    if (!m) continue
+    let path = m[1]!
+    if (dir && dir !== '.' && !/[\\/]/.test(path)) path = dir + '/' + path
+    return { path, message: m[4]!,
+      position: { line: Math.max(0, Number(m[2]) - 1), character: Math.max(0, Number(m[3] || 1) - 1) } }
+  }
+}
+
+type Event = { Action: string; Package?: string; ImportPath?: string; Test?: string; Elapsed?: number; Output?: string }
+export async function parse(res: ExecResult, job: Job): Promise<Case[]> {
+  const tests = new Map<string, Case>()
+  const parents = new Set<string>()
+  const logs = new Map<string, string>()
+  const packages = new Set<string>()
+  let module = ''
+  try {
+    module = /^\s*module\s+"?([^"\s]+)/m.exec(await project.readFile('go.mod'))?.[1] ?? ''
+  }
+  catch { /* A file-scoped run can still use its explicit package directory. */ }
+  const directory = (pkg: string) =>
+    job.target?.path ?? (pkg === module
+      ? '.'
+      : module && pkg.startsWith(module + '/')
+      ? pkg.slice(module.length + 1)
+      : undefined)
+  let count = 0
+  for (const line of res.output.split('\n')) {
+    if (++count % 600 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0))
+    if (!line.startsWith('{')) continue
+    let e: Event
+    try {
+      e = JSON.parse(line) as Event
+    }
+    catch {
+      continue
+    }
+    const group = e.Package || e.ImportPath?.split(' ')[0] || ''
+    if (!group) continue
+    if (!e.Test) {
+      if (e.Output) logs.set(group, (logs.get(group) ?? '') + e.Output)
+      if (e.Action === 'fail' || e.Action === 'build-fail') packages.add(group)
+      continue
+    }
+    const key = group + '\n' + e.Test
+    if (e.Test.includes('/')) parents.add(key.slice(0, key.lastIndexOf('/')))
+    const item: Case = tests.get(key) ?? { group, name: e.Test, state: 'skip', time: '', log: '' }
+    if (e.Output) item.log += e.Output
+    if (e.Action === 'pass' || e.Action === 'skip' || e.Action === 'fail') {
+      item.state = e.Action
+      if (e.Elapsed !== undefined) item.time = Math.round(e.Elapsed * 1000) + ' ms'
+      const path = directory(group)
+      if (path) item.job = single(path, e.Test)
+      if (e.Action === 'fail') item.problem = diagnostic(item.log, path)
+    }
+    tests.set(key, item)
+  }
+  const list: Case[] = []
+  for (const [key, c] of tests) {
+    // Go may pass the parent even if a selected child has been renamed.
+    if (job.program === 'one' && c.state === 'pass' && job.label.startsWith(c.name + '/')) continue
+    if (parents.has(key) && !c.problem) continue
+    if (c.state === 'fail') packages.delete(c.group)
+    list.push(c)
+  }
+  for (const group of packages) {
+    const log = logs.get(group) || res.output
+    list.push({ group, name: 'Package failed', state: 'fail', time: '', log,
+      problem: diagnostic(log, directory(group)) })
+  }
+  return list
+}
 
 export function activate(): void {
-  commands.register("count", {
-    async run({ signal }) {
-      const doc = await documents.active()
-      if (!doc) {
-        await ui.notify("Open a file first", "warning")
-        return
+  register({ title: 'Go', separator: '/', output(text) {
+    return text.split('\n').map(line => {
+      try {
+        return (JSON.parse(line) as Event).Output ?? ''
       }
-      const { text } = await documents.read(doc.path, { signal })
-      await ui.notify(`${countWords(text)} words in ${doc.path}`)
-    },
-  })
+      catch {
+        return line + '\n'
+      }
+    }).join('')
+  }, special: 'All Tests with Race Detector', fromFile, parse })
 }
