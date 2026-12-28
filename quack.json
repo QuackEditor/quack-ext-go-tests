@@ -14,7 +14,7 @@
   "screenshots": [
     "assets/go-tests-results-2x.png"
   ],
-  "api": 2,
+  "api": 4,
   "main": "src/main.ts",
   "commands": {
     "resultsView": { "title": "Open Test Results" },
@@ -22,7 +22,9 @@
       "title": "Run All Tests"
     },
     "file": {
-      "title": "Run Test File"
+      "title": "Run Test File",
+      "menus": ["tab", "file"],
+      "when": { "extensions": [".go"] }
     },
     "cursor": {
       "title": "Run Test at Cursor"

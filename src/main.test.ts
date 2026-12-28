@@ -17,6 +17,16 @@ const pass = event('pass', name) + event('pass', 'TestCart')
 const fail = event('pass', 'TestTax') + event('output', name, '    price_test.go:4: wrong')
   + event('fail', name) + event('fail', 'TestCart') + event('fail', '')
 
+for (const kind of ['tab', 'file'] as const) {
+  test('Run Test File uses the clicked ' + kind, async () => {
+    if (kind === 'tab') editor.setDocument('other.txt', 'unrelated')
+    editor.setFile(file, source)
+    editor.setProgram('file', { output: pass })
+    await run('file', { kind, path: file })
+    assert.equal(editor.targets, [fileTarget])
+  })
+}
+
 test('a renamed subtest cannot pass from a parent-only event', async () => {
   open(3)
   editor.setProgram('one', { output: event('pass', 'TestCart') })

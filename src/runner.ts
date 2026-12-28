@@ -107,16 +107,18 @@ export function register(runner: Adapter): void {
       }
       return failed.map(c => c.job!)
     }
-    const doc = await documents.active()
-    if (!doc) throw new Error('Open a test file first')
-    const text = await project.readFile(doc.path, { signal: ctx.signal })
-    if (action === 'cursor' && disk && text !== (await documents.read(doc.path)).text) {
-      const file = await runner.fromFile(ctx, doc.path, text)
+    const target = action === 'file' ? ctx.target : undefined
+    const doc = target ? undefined : await documents.active()
+    const path = target?.path ?? doc?.path
+    if (!path) throw new Error('Open a test file first')
+    const text = await project.readFile(path, { signal: ctx.signal })
+    if (action === 'cursor' && disk && text !== (await documents.read(path)).text) {
+      const file = await runner.fromFile(ctx, path, text)
       if (!file) return []
       const job = await expand(ctx, 'The saved file may have a different test at this line', file)
       return job ? [job] : []
     }
-    const job = await runner.fromFile(ctx, doc.path, text, action === 'cursor' ? doc.selection.start.line : undefined)
+    const job = await runner.fromFile(ctx, path, text, action === 'cursor' ? doc?.selection.start.line : undefined)
     return job ? [job] : []
   }
 

@@ -6,9 +6,11 @@ Run a Go package, a file or a single subtest from Quack. See failures first, jum
 
 ![Go Tests shows a failing shipping subtest and its source line in Problems](assets/go-tests-results-2x.png)
 
+Right-click a Go test file (`_test.go`) in the file tree or right-click its tab and choose **Run Test File**. You can leave another file active.
+
 ## Install
 
-Use [Quack 0.36.0](https://github.com/QuackEditor/Quack/releases/tag/v0.36.0) or later with a local project. Go Tests requires extension API 2.
+Use [Quack 0.43.0](https://github.com/QuackEditor/Quack/releases/tag/v0.43.0) or later with a local project. Go Tests requires extension API 4.
 
 1. Open **Settings → Extensions**, search for **Go Tests** (`quack.go-tests`) and choose **Install**.
 2. Open the command palette with `Ctrl+Shift+P` and type **Go Tests**.
