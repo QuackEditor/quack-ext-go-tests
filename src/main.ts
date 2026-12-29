@@ -1,7 +1,7 @@
 import { project } from 'quack'
-import type { CommandContext, ExecResult, Problem } from 'quack'
+import type { CommandContext, Problem } from 'quack'
 import { endsAt, expand, lineSpan, mask, register } from './runner'
-import type { Case, Job } from './runner'
+import type { Case, Job, Progress } from './runner'
 
 function single(path: string, name: string, file?: string): Job {
   return { program: 'one', label: name, file, target: { path, names: name.split('/') } }
@@ -60,7 +60,7 @@ function diagnostic(log: string, dir?: string): Problem | undefined {
 }
 
 type Event = { Action: string; Package?: string; ImportPath?: string; Test?: string; Elapsed?: number; Output?: string }
-export async function parse(res: ExecResult, job: Job, transcript?: string[]): Promise<Case[]> {
+async function parser(job: Job, progress: Progress) {
   const tests = new Map<string, Case>()
   const parents = new Set<string>()
   const logs = new Map<string, string>()
@@ -76,58 +76,77 @@ export async function parse(res: ExecResult, job: Job, transcript?: string[]): P
       : module && pkg.startsWith(module + '/')
       ? pkg.slice(module.length + 1)
       : undefined)
-  let count = 0
-  for (const line of res.output.split('\n')) {
-    if (++count % 600 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0))
-    if (!line.startsWith('{')) {
-      if (line) transcript?.push(line + '\n')
-      continue
-    }
-    let e: Event
-    try {
-      e = JSON.parse(line) as Event
-    }
-    catch {
-      transcript?.push(line + '\n')
-      continue
-    }
-    if (e.Output) transcript?.push(e.Output)
-    const group = e.Package || e.ImportPath?.split(' ')[0] || ''
-    if (!group) continue
-    if (!e.Test) {
-      if (e.Output) logs.set(group, (logs.get(group) ?? '') + e.Output)
-      if (e.Action === 'fail' || e.Action === 'build-fail') packages.add(group)
-      continue
-    }
-    const key = group + '\n' + e.Test
-    if (e.Test.includes('/')) parents.add(key.slice(0, key.lastIndexOf('/')))
-    const item: Case = tests.get(key) ?? { group, name: e.Test, state: 'skip', time: '', log: '' }
-    if (e.Output) item.log += e.Output
-    if (e.Action === 'pass' || e.Action === 'skip' || e.Action === 'fail') {
-      item.state = e.Action
-      if (e.Elapsed !== undefined) item.time = Math.round(e.Elapsed * 1000) + ' ms'
-      const path = directory(group)
-      if (path) item.job = single(path, e.Test)
-      if (e.Action === 'fail') item.problem = diagnostic(item.log, path)
-    }
-    tests.set(key, item)
+  // The output channel keeps the live log. Bound the text retained for details.
+  let remaining = 4 << 20
+  let limited = false
+  function keep(log: string, text: string) {
+    const part = text.slice(0, Math.min(remaining, 65536 - log.length))
+    remaining -= part.length
+    return log + part
   }
-  const list: Case[] = []
-  for (const [key, c] of tests) {
-    // Go may pass the parent even if a selected child has been renamed.
-    if (job.program === 'one' && c.state === 'pass' && job.label.startsWith(c.name + '/')) continue
-    if (parents.has(key) && !c.problem) continue
-    if (c.state === 'fail') packages.delete(c.group)
-    c.file = job.program === 'file' ? job.label : job.file
-    if (c.job) c.job.file = c.file
-    list.push(c)
+  async function push(text: string) {
+    const transcript: string[] = []
+    let count = 0
+    for (const line of text.split('\n')) {
+      if (++count % 600 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0))
+      if (!line.startsWith('{')) {
+        if (line) transcript.push(line + '\n')
+        continue
+      }
+      let e: Event
+      try {
+        e = JSON.parse(line) as Event
+      }
+      catch {
+        transcript.push(line + '\n')
+        continue
+      }
+      if (e.Output) transcript.push(e.Output)
+      const group = e.Package || e.ImportPath?.split(' ')[0] || ''
+      if (!group) continue
+      if (e.Action === 'run' || e.Action === 'start') progress.running(e.Test || group)
+      if (!e.Test) {
+        if (!logs.has(group) && logs.size >= 10000) { limited = true; continue }
+        logs.set(group, keep(logs.get(group) ?? '', e.Output ?? ''))
+        if (e.Action === 'fail' || e.Action === 'build-fail') packages.add(group)
+        continue
+      }
+      const key = group + '\n' + e.Test
+      if (!tests.has(key) && tests.size >= 10000) { limited = true; continue }
+      if (e.Test.includes('/')) parents.add(key.slice(0, key.lastIndexOf('/')))
+      const item: Case = tests.get(key) ?? { group, name: e.Test, state: 'skip', time: '', log: '' }
+      if (e.Output) item.log = keep(item.log, e.Output)
+      if (e.Action === 'pass' || e.Action === 'skip' || e.Action === 'fail') {
+        item.state = e.Action
+        if (e.Elapsed !== undefined) item.time = Math.round(e.Elapsed * 1000) + ' ms'
+        const path = directory(group)
+        if (path) item.job = single(path, e.Test)
+        if (e.Action === 'fail') item.problem = diagnostic(item.log, path)
+        if (!parents.has(key) || item.problem) progress.finished(item)
+      }
+      tests.set(key, item)
+    }
+    return transcript.join('')
   }
-  for (const group of packages) {
-    const log = logs.get(group) || res.output
-    list.push({ group, name: 'Package failed', state: 'fail', time: '', log,
-      problem: diagnostic(log, directory(group)) })
+  function finish(output: string) {
+    const list: Case[] = []
+    for (const [key, c] of tests) {
+      // Go may pass the parent even if a selected child has been renamed.
+      if (job.program === 'one' && c.state === 'pass' && job.label.startsWith(c.name + '/')) continue
+      if (parents.has(key) && !c.problem) continue
+      if (c.state === 'fail') packages.delete(c.group)
+      c.file = job.program === 'file' ? job.label : job.file
+      if (c.job) c.job.file = c.file
+      list.push(c)
+    }
+    for (const group of packages) {
+      const log = logs.get(group) || output
+      list.push({ group, name: 'Package failed', state: 'fail', time: '', log,
+        problem: diagnostic(log, directory(group)) })
+    }
+    return { list, limited }
   }
-  return list
+  return { push, finish }
 }
 
 // Go reports packages, not filenames. Match declarations by package directory
@@ -166,6 +185,6 @@ function details(c: Case): string {
 }
 
 export function activate(): void {
-  register({ title: 'Go', locate, details, separator: '/', structuredLog: true,
-    special: 'All Tests with Race Detector', fromFile, parse })
+  register({ title: 'Go', locate, details, separator: '/',
+    special: 'All Tests with Race Detector', fromFile, parser })
 }

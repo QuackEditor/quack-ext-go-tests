@@ -1,5 +1,5 @@
 import { commands, documents, project, QuackError, ui, views } from 'quack'
-import type { CommandContext, ExecResult, Problem, ProgramTarget, ViewItem } from 'quack'
+import type { CommandContext, Problem, ProgramTarget, ViewItem } from 'quack'
 
 export type Job = { program: string; label: string; target?: ProgramTarget; file?: string }
 export type Case = {
@@ -13,16 +13,22 @@ export type Case = {
   job?: Job
   fallback?: Job
 }
+export interface Progress {
+  running(name: string): void
+  finished(test: Case): void
+}
 export interface Adapter {
   title: string
   special: string
   separator: string
   locate?(ctx: CommandContext, cases: Case[]): Promise<void>
-  structuredLog?: boolean
   details?(test: Case): string
   empty?(job: Job, output: string): string
   fromFile(ctx: CommandContext, path: string, text: string, line?: number): Promise<Job | undefined>
-  parse(result: ExecResult, job: Job, transcript?: string[]): Promise<Case[]>
+  parser(job: Job, progress: Progress): Promise<{
+    push(text: string): Promise<string>
+    finish(output: string): { list: Case[]; limited: boolean }
+  }>
 }
 
 export async function expand(ctx: CommandContext, reason: string, job: Job): Promise<Job | undefined> {
@@ -69,6 +75,8 @@ export function register(runner: Adapter): void {
   let summary = ''
   let scope = ''
   let busy = false
+  let current = ''
+  const recent: Case[] = []
   let incomplete = false
   const channel = runner.title + ' Tests'
   let elapsed = ''
@@ -99,7 +107,7 @@ export function register(runner: Adapter): void {
     const title = '\x1b[1;' + color + 'm' + summary + '\x1b[0m  \x1b[2m' + elapsed + '\x1b[0m'
       + '\n\x1b[3m' + scope + '\x1b[0m'
     const report: string[] = []
-    // Lead with the actionable failure. Keep the complete transcript in Log.
+    // Lead with the actionable failure. Log has the recent transcript.
     const groups = new Map<string, { count: number; failed: number }>()
     for (const c of cases) {
       const name = c.file || c.group
@@ -138,7 +146,8 @@ export function register(runner: Adapter): void {
   }
 
   function reset() {
-    summary = scope = output = ''
+    summary = scope = output = current = ''
+    recent.length = 0
     cases = []
     tree.clear()
     results.clear()
@@ -147,7 +156,7 @@ export function register(runner: Adapter): void {
   }
 
   async function update() {
-    const text = busy ? 'Running…' : summary
+    const text = busy ? 'Running…' + (summary ? ' ' + summary : '') : summary
     await ui.setStatus(text ? { text: (runner.title + ' · ' + text).slice(0, 40), command: 'resultsView' } : null)
     await views.refresh('results')
   }
@@ -211,22 +220,26 @@ export function register(runner: Adapter): void {
       await update()
       const start = Date.now()
       let failed = false
-      let outputSize = 0
+      const totals = { pass: 0, fail: 0, skip: 0 }
+      const progress: Progress = {
+        running(name) { current = name },
+        finished(test) {
+          totals[test.state]++
+          if (current === test.name) current = ''
+          recent.unshift(test)
+          if (recent.length > 50) recent.pop()
+        },
+      }
+      const log = ctx.output('Log')
       for (const job of plan) {
         ctx.signal.throwIfAborted()
-        const transcript: string[] | undefined = runner.structuredLog ? [] : undefined
-        const res = await ctx.exec(job.program, job.target, transcript ? undefined : { output: 'Log' })
-        failed ||= res.code !== 0
-        incomplete ||= res.truncated
-        const parsed = await runner.parse(res, job, transcript)
-        if (plan.length > 1 && !parsed.length) incomplete = true
-        if (res.code && !parsed.some(c => c.state === 'fail')) {
-          parsed.push({ name: 'Command failed', group: job.label, log: res.output, state: 'fail', time: '' })
-        }
-        cases.push(...parsed)
-        const text = transcript?.join('') ?? res.output
-        if (transcript) {
-          const log = ctx.output('Log')
+        const parser = await runner.parser(job, progress)
+        let fallback = ''
+        let changed = false
+        async function onLines(batch: string) {
+          const text = await parser.push(batch)
+          changed = true
+          if (fallback.length < 8000) fallback += text.slice(0, 8000 - fallback.length)
           for (let i = 0; i < text.length;) {
             let end = Math.min(text.length, i + 60000)
             if (end < text.length && /[\uDC00-\uDFFF]/.test(text[end]!)) end--
@@ -234,10 +247,46 @@ export function register(runner: Adapter): void {
             i = end
           }
         }
-        // The channel owns the transcript. Only keep a short fallback for unparsed results.
-        outputSize += text.length
-        if (outputSize > 1 << 20) incomplete = true
-        if (output.length < 8000) output += text.slice(0, 8000 - output.length) + '\n'
+        // Keep elapsed time visible during compilation and quiet tests.
+        // Finish any pending paint before replacing it with the final report.
+        let timer: number | undefined
+        let painting: Promise<void> | undefined
+        let lastSecond = -1
+        async function paint() {
+          const seconds = Math.floor((Date.now() - start) / 1000)
+          if (!changed && seconds === lastSecond) return
+          lastSecond = seconds
+          const refresh = changed
+          changed = false
+          summary = totals.pass + ' passed · ' + totals.fail + ' failed · ' + totals.skip + ' skipped'
+          const title = 'Running ' + scope + '…  ' + seconds + ' s'
+          await out.replace([title, summary, current, ...recent.map(line)].join('\n').slice(0, 60000))
+          if (refresh) await update()
+        }
+        function schedule() {
+          timer = setTimeout(() => {
+            painting = paint().catch(() => { /* Keep consuming output if the view closes. */ }).then(schedule)
+          }, 250)
+        }
+        schedule()
+        let res
+        try {
+          res = await ctx.exec(job.program, job.target, { onLines })
+          // Older API 11 hosts return the captured text in one piece.
+          if (res.output) await onLines(res.output)
+        }
+        finally {
+          await painting
+          clearTimeout(timer)
+        }
+        if (output.length < 8000) output += fallback.slice(0, 8000 - output.length)
+        failed ||= res.code !== 0
+        const { list: parsed, limited } = parser.finish(fallback)
+        incomplete ||= res.truncated || limited || (plan.length > 1 && !parsed.length)
+        if (res.code && !parsed.some(c => c.state === 'fail')) {
+          parsed.push({ name: 'Command failed', group: job.label, log: fallback, state: 'fail', time: '' })
+        }
+        cases.push(...parsed)
         if (cases.length > 10000) {
           cases.length = 10000
           incomplete = true
@@ -328,7 +377,16 @@ export function register(runner: Adapter): void {
   }
 
   function items(parent?: string): ViewItem[] {
-    if (busy) return parent ? [] : [{ id: 'progress', label: 'Running…', note: scope, icon: 'clock', color: 'blue' }]
+    if (busy) {
+      if (parent) return []
+      const rows: ViewItem[] = [{ id: 'progress', label: 'Running…', note: scope, icon: 'clock', color: 'blue' }]
+      if (summary) rows.push({ id: 'counts', label: summary, icon: 'flask' })
+      if (current) rows.push({ id: 'current', label: current.slice(0, 180), icon: 'clock' })
+      recent.forEach((c, i) => rows.push({ id: 'recent' + i, label: c.name.slice(0, 180), note: c.time,
+        icon: c.state === 'pass' ? 'check' : c.state === 'fail' ? 'close' : 'clock',
+        color: c.state === 'pass' ? 'green' : c.state === 'fail' ? 'red' : 'dim' }))
+      return rows
+    }
     if (parent) return tree.get(parent) ?? []
     if (!summary) return [{ id: 'empty', label: 'No results yet', icon: 'info', color: 'dim' }]
     const failed = cases[0]?.state === 'fail' || summary === 'Run failed'

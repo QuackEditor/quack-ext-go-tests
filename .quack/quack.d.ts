@@ -365,7 +365,12 @@ declare module "quack" {
     exec(program: string, target?: ProgramTarget, options?: {
       /** API 11. Append captured output, including any ANSI styling, to this
        * channel on completion. The returned output stays plain. */
-      output: string
+      output?: string
+      /** API 11. Receive plain output in order, batched at line boundaries.
+       * The last line may lack a newline. Quack awaits each callback before
+       * delivering more. Lines over 256 KiB may be skipped (truncated=true).
+       * The returned output is empty. Cannot be combined with output. */
+      onLines?: (text: string) => void | Promise<void>
     }): Promise<ExecResult>
 
     /**
@@ -855,6 +860,11 @@ declare module "quack" {
     /** Shows a short message for four seconds, without taking the focus. */
     function notify(text: string, level?: "info" | "warning"): Promise<void>
 
+    /** API 12. Request a short built-in chime. Defaults to "completion".
+     * Resolves when the editor handles the request. Unavailable audio and
+     * repeat requests within one second are silently skipped. */
+    function playSound(name?: "completion" | "notification" | "warning"): Promise<void>
+
     /**
      * Shows a label in the status bar while the extension runs, or removes it
      * with null. An extension has one label, and it is hidden in a narrow window.
@@ -970,6 +980,8 @@ declare module "quack/test" {
     readonly pushReviews: number
     readonly requests: readonly { readonly account: string; readonly url: string; readonly method: string; readonly headers: Readonly<Record<string, string>>; readonly body: string }[]
     readonly notices: readonly { readonly text: string; readonly level: "info" | "warning" }[]
+    /** Requested cues in order. Tests never open an audio device. */
+    readonly sounds: readonly ("completion" | "notification" | "warning")[]
     readonly opened: readonly { readonly path: string; readonly position?: Position }[]
     output(name: string): string
     readonly shownOutput?: string
