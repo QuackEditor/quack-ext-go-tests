@@ -62,7 +62,9 @@ func TestShipping(t *testing.T) {
 | Clear Results | Clear the last run, Problems and the status entry. |
 | Reset Save Preference | Ask again when this project has unsaved changes. |
 
-Use the buttons in the sidebar header to run all tests, a file or the test at the cursor. Hover for labels. More actions appear under **…**. Expand files and suites to see individual tests. The first failing branch opens automatically. Click a test for details in **Output**, or right-click for **Run This Test**. Click the summary to return to the report. Choose **Log** in the channel menu for the full captured transcript. Click a linked failure location to jump to the assertion. Use **Extensions: Cancel Running Commands** to stop a run.
+While Go runs, the sidebar shows the latest test activity, running totals and the 50 most recent results. The output panel shows elapsed time even during a quiet build. The grouped tree appears when the run finishes.
+
+Use the buttons in the sidebar header to run all tests, a file or the test at the cursor. Hover for labels. More actions appear under **…**. Expand files and suites to see individual tests. The first failing branch opens automatically. Click a test for details in **Output**, or right-click for **Run This Test**. Click the summary to return to the report. Choose **Log** in the channel menu to follow the live transcript. Click a linked failure location to jump to the assertion. Use **Extensions: Cancel Running Commands** to stop a run.
 
 ## Drafts and permissions
 
@@ -70,7 +72,7 @@ Quack asks once per project to read open documents and project files and to run 
 
 With unsaved files, **Save All and Run** writes every named draft first, including unrelated changes. **Run Saved Files** leaves drafts alone. **Cancel** starts nothing. Untitled tabs stay untouched. An “Always” choice applies only to this runner in this project. A failed save stops the run.
 
-If the saved file differs at the cursor or the runner cannot identify a unique target, it offers a wider scope or cancellation. Check the offered scope before accepting. A command has ten minutes and 1 MiB of captured output. Large runs can show **Incomplete results**. Narrow the scope to see the rest.
+If the saved file differs at the cursor or the runner cannot identify a unique target, it offers a wider scope or cancellation. Check the offered scope before accepting. A command has ten minutes. Quack streams results while retaining up to 1 MiB of recent log output. Older hosts return only the first 1 MiB when Go exits. Very large runs can show **Incomplete results**. Narrow the scope to see the rest.
 
 ## Go behavior and troubleshooting
 

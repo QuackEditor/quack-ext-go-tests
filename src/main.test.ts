@@ -153,3 +153,16 @@ test('files and suites expand independently', async () => {
   assert.equal(children[0]?.color, 'green')
   assert.equal((await items('results', files[1]!.id)).length, 1)
 })
+
+test('All Tests retains failures and subtests across streamed batches', async () => {
+  open(3)
+  const log = event('output', 'TestTax', 'x'.repeat(1024) + '\n')
+  editor.setProgram('all', { code: 1, output:
+    event('run', name) + event('output', name, '    price_test.go:4: wrong\n')
+    + log.repeat(1050) + event('pass', 'TestTax') + event('fail', name)
+    + event('fail', 'TestCart') + event('fail', '') })
+  await run('all')
+  assert.ok(editor.status?.text.includes('1 failed · 1 passed'))
+  assert.equal(editor.problems[0]?.path, file)
+  assert.equal(editor.problems[0]?.position.line, 3)
+})
