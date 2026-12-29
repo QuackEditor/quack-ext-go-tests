@@ -1,9 +1,10 @@
 import { commands, documents, project, QuackError, ui, views } from 'quack'
 import type { CommandContext, ExecResult, Problem, ProgramTarget, ViewItem } from 'quack'
 
-export type Job = { program: string; label: string; target?: ProgramTarget }
+export type Job = { program: string; label: string; target?: ProgramTarget; file?: string }
 export type Case = {
   group: string
+  file?: string
   name: string
   state: 'pass' | 'fail' | 'skip'
   time: string
@@ -16,10 +17,12 @@ export interface Adapter {
   title: string
   special: string
   separator: string
-  output?(text: string): string
+  locate?(ctx: CommandContext, cases: Case[]): Promise<void>
+  structuredLog?: boolean
+  details?(test: Case): string
   empty?(job: Job, output: string): string
   fromFile(ctx: CommandContext, path: string, text: string, line?: number): Promise<Job | undefined>
-  parse(result: ExecResult, job: Job): Promise<Case[]>
+  parse(result: ExecResult, job: Job, transcript?: string[]): Promise<Case[]>
 }
 
 export async function expand(ctx: CommandContext, reason: string, job: Job): Promise<Job | undefined> {
@@ -67,19 +70,79 @@ export function register(runner: Adapter): void {
   let scope = ''
   let busy = false
   let incomplete = false
-  let groups: string[] = []
+  const channel = runner.title + ' Tests'
+  let elapsed = ''
+  const tree = new Map<string, ViewItem[]>()
+  const results = new Map<string, Case>()
 
-  const show = async (ctx: CommandContext, title: string, log: string) => {
-    // Treat test output as text, even when it contains Markdown.
-    const safe = log.slice(0, 48000).replace(/`/g, 'ˋ')
-    await ctx.showPage({ title: title.slice(0, 95),
-      markdown: '```text\n' + safe + '\n```' + (log.length > 48000 ? '\n\nOutput shortened.' : '') })
+  function line(c: Case): string {
+    const status = c.state === 'pass' ? '32m✓' : c.state === 'skip' ? '33m–' : '31m×'
+    return '\x1b[' + status + '\x1b[0m ' + c.name + '  \x1b[2m' + c.time + '\x1b[0m'
+  }
+
+  async function details(ctx: CommandContext, c: Case) {
+    const out = ctx.output(channel)
+    await out.replace(line(c).slice(0, 1000) + '\n')
+    if (c.problem) {
+      const { path, position } = c.problem
+      const file = path.split(/[\\/]/).pop()
+      await out.append(file + ':' + (position.line + 1) + '\n', { path, position })
+    }
+    const log = (runner.details?.(c) ?? c.log).trim() || c.problem?.message
+    if (log) await out.append(log.slice(0, 60000) + (log.length > 60000 ? '\nOutput shortened.' : ''))
+    await out.show()
+  }
+
+  async function writeReport(ctx: CommandContext) {
+    const out = ctx.output(channel)
+    const color = incomplete || !cases.length ? '33' : cases[0]?.state === 'fail' ? '31' : '32'
+    const title = '\x1b[1;' + color + 'm' + summary + '\x1b[0m  \x1b[2m' + elapsed + '\x1b[0m'
+      + '\n\x1b[3m' + scope + '\x1b[0m'
+    const report: string[] = []
+    // Lead with the actionable failure. Keep the complete transcript in Log.
+    const groups = new Map<string, { count: number; failed: number }>()
+    for (const c of cases) {
+      const name = c.file || c.group
+      const group = groups.get(name) ?? { count: 0, failed: 0 }
+      group.count++
+      if (c.state === 'fail') group.failed++
+      groups.set(name, group)
+    }
+    const first = cases[0]
+    const failure = first?.state === 'fail' ? first.problem : undefined
+    if (failure && first) {
+      const { path, position, message } = failure
+      await out.replace(title + '\n' + line(first).slice(0, 1000) + '\n')
+      const file = path.split(/[\\/]/).pop()
+      await out.append(file + ':' + (position.line + 1) + '\n', { path, position })
+      report.push(message.slice(0, 500))
+    }
+    if (groups.size > 1) {
+      for (const [name, group] of groups) {
+        const status = group.failed ? '\x1b[31m×' : '\x1b[32m✓'
+        report.push(status + '\x1b[0m ' + name + '  \x1b[2m' + group.count + (group.count === 1 ? ' test' : ' tests') + '\x1b[0m')
+        if (report.length >= 200) break
+      }
+    }
+    else if (!first?.problem) {
+      for (const c of cases.slice(0, 200)) report.push(line(c))
+    }
+    if (report.length >= 200) report.push('More results in the sidebar.')
+    if (!cases.length || cases[0]?.name === 'Command failed') report.push(output.slice(0, 8000))
+    if (!failure) report.unshift(title)
+    if (report.length) {
+      const text = report.join('\n').slice(0, 60000)
+      if (failure) await out.append(text)
+      else await out.replace(text)
+    }
   }
 
   function reset() {
     summary = scope = output = ''
     cases = []
-    groups = []
+    tree.clear()
+    results.clear()
+    elapsed = ''
     incomplete = false
   }
 
@@ -140,39 +203,58 @@ export function register(runner: Adapter): void {
       previous = plan
       scope = (plan.length === 1 ? plan[0]!.label : plan.length + ' failed tests')
         + (source === 'disk' ? ' · saved files' : '')
+      const out = ctx.output(channel)
+      await out.replace('\x1b[3mRunning ' + scope + '…\x1b[0m')
+      await out.show()
+      await ctx.output('Log').clear()
       await ui.setProblems([])
       await update()
+      const start = Date.now()
       let failed = false
+      let outputSize = 0
       for (const job of plan) {
         ctx.signal.throwIfAborted()
-        const res = await ctx.exec(job.program, job.target)
+        const transcript: string[] | undefined = runner.structuredLog ? [] : undefined
+        const res = await ctx.exec(job.program, job.target, transcript ? undefined : { output: 'Log' })
         failed ||= res.code !== 0
         incomplete ||= res.truncated
-        const parsed = await runner.parse(res, job)
+        const parsed = await runner.parse(res, job, transcript)
         if (plan.length > 1 && !parsed.length) incomplete = true
         if (res.code && !parsed.some(c => c.state === 'fail')) {
           parsed.push({ name: 'Command failed', group: job.label, log: res.output, state: 'fail', time: '' })
         }
         cases.push(...parsed)
-        output += (runner.output?.(res.output) ?? res.output) + '\n'
-        if (output.length > 1 << 20) {
-          output = output.slice(0, 1 << 20)
-          incomplete = true
+        const text = transcript?.join('') ?? res.output
+        if (transcript) {
+          const log = ctx.output('Log')
+          for (let i = 0; i < text.length;) {
+            let end = Math.min(text.length, i + 60000)
+            if (end < text.length && /[\uDC00-\uDFFF]/.test(text[end]!)) end--
+            await log.append(text.slice(i, end))
+            i = end
+          }
         }
+        // The channel owns the transcript. Only keep a short fallback for unparsed results.
+        outputSize += text.length
+        if (outputSize > 1 << 20) incomplete = true
+        if (output.length < 8000) output += text.slice(0, 8000 - output.length) + '\n'
         if (cases.length > 10000) {
+          cases.length = 10000
           incomplete = true
           break
         }
       }
       cases.sort((a, b) => order[a.state] - order[b.state])
-      groups = Array.from(new Set(cases.map(c => c.group)))
+      elapsed = Date.now() - start + ' ms'
+      if (runner.locate && cases.length && plan.some(j => !j.target)) await runner.locate(ctx, cases)
+      await indexResults()
       const bad = cases.filter(c => c.state === 'fail').length
       const good = cases.filter(c => c.state === 'pass').length
       const skipped = cases.length - bad - good
-      incomplete ||= cases.length > 990 || groups.length > 990
       summary = incomplete ? 'Incomplete results' : !cases.length
         ? (runner.empty?.(plan[0]!, output) ?? 'No results')
-        : good + ' passed' + (bad ? ' · ' + bad + ' failed' : '') + (skipped ? ' · ' + skipped + ' skipped' : '')
+        : (bad ? bad + ' failed · ' : '') + good + ' passed' + (skipped ? ' · ' + skipped + ' skipped' : '')
+      await writeReport(ctx)
       await ui.setProblems(cases.flatMap(c => c.problem ? [c.problem] : []).slice(0, 2000))
       await ui.notify(summary, bad || failed || incomplete ? 'warning' : 'info')
     }
@@ -181,6 +263,7 @@ export function register(runner: Adapter): void {
         reset()
         summary = e instanceof QuackError && e.code === 'Cancelled' ? 'Cancelled' : 'Run failed'
         output = String(e)
+        if (!ctx.signal.aborted) await ctx.output(channel).replace(summary + '\n' + output)
       }
       throw e
     }
@@ -190,62 +273,67 @@ export function register(runner: Adapter): void {
     }
   }
 
-  function result(i: number, label: string): ViewItem {
-    const c = cases[i]!
-    return { id: 'c' + i, label: label.slice(0, 160), note: c.time,
-      icon: c.state === 'pass' ? 'check' : c.state === 'fail' ? 'close' : 'clock',
-      color: c.state === 'pass' ? 'green' : c.state === 'fail' ? 'red' : 'dim',
-      menu: [{ id: 'run', label: 'Run This Test' }, { id: 'details', label: 'Show Details' }] }
-  }
-  // Within a package or file, keep each suite together in failure-first order.
-  function children(group: string): ViewItem[] {
-    const suites = new Map<string, number[]>()
-    cases.forEach((c, i) => {
-      if (c.group !== group) return
-      const end = c.name.lastIndexOf(runner.separator)
-      const suite = end < 0 ? '' : c.name.slice(0, end)
-      if (!suites.has(suite)) suites.set(suite, [])
-      suites.get(suite)!.push(i)
-    })
-    const rows: ViewItem[] = []
-    for (const [suite, ids] of suites) {
-      const header = suite && suites.size + cases.length < 990
-      if (header) rows.push({ id: 's' + ids[0], label: suite.slice(0, 160), icon: 'branch', color: 'dim' })
-      for (const i of ids) {
-        const name = cases[i]!.name
-        rows.push(result(i, header ? name.slice(suite.length + runner.separator.length) : name))
+  // Index once per run. Expanding a node returns only its immediate children.
+  async function indexResults() {
+    type Branch = { id: string; label: string; icon: 'folder' | 'file' | 'branch'; count: number; failures: number; children: Branch[]; test?: Case }
+    const nodes = new Map<string, Branch>()
+    const root: Branch = { id: '', label: '', icon: 'folder', count: 0, failures: 0, children: [] }
+    nodes.set('', root)
+    let serial = 0
+    function add(parent: Branch, name: string, c: Case, icon: Branch['icon'], leaf = false) {
+      // Keep expansion and selection attached to the same name when failures reorder the tree.
+      const key = parent.id + (leaf ? 'test' : icon) + JSON.stringify(name)
+      let node = leaf ? undefined : nodes.get(key)
+      if (!node) {
+        const id = key.length <= 200 && !results.has(key) ? key : '#' + serial++
+        node = { id, label: name, icon, count: 0, failures: 0, children: [] }
+        parent.children.push(node)
+        if (leaf) {
+          node.test = c
+          results.set(id, c)
+        }
+        else nodes.set(key, node)
       }
+      node.count++
+      if (c.state === 'fail') node.failures++
+      return node
     }
-    return rows.slice(0, 990)
+    for (let i = 0; i < cases.length; i++) {
+      if (i && i % 400 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0))
+      const c = cases[i]!
+      let parent = add(root, c.group, c, c.file === c.group ? 'file' : 'folder')
+      if (c.file && c.file !== c.group) parent = add(parent, c.file.split('/').pop()!, c, 'file')
+      const parts = c.name.split(runner.separator)
+      for (let depth = 0; parts.length > 1 && depth < 7; depth++) {
+        parent = add(parent, parts.shift()!, c, 'branch')
+      }
+      add(parent, parts.join(runner.separator), c, 'branch', true)
+    }
+    let count = 0
+    for (const parent of nodes.values()) {
+      if (++count % 400 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0))
+      if (parent.children.length > 990) incomplete = true
+      tree.set(parent.id, parent.children.slice(0, 990).map(n => {
+        const c = n.test
+        const base = { id: n.id, label: n.label.slice(0, 180) }
+        if (!c) return { ...base, expandable: true, expanded: n.failures > 0 || parent.children.length === 1,
+          note: n.failures ? n.failures + ' failed' : String(n.count),
+          icon: n.icon, color: n.failures ? 'red' : 'dim' }
+        return { ...base, note: c.time,
+          icon: c.state === 'pass' ? 'check' : c.state === 'fail' ? 'close' : 'clock',
+          color: c.state === 'pass' ? 'green' : c.state === 'fail' ? 'red' : 'dim',
+          menu: [{ id: 'run', label: 'Run This Test' }, { id: 'details', label: 'Show Details' }] }
+      }))
+    }
   }
+
   function items(parent?: string): ViewItem[] {
-    if (busy) return [{ id: 'progress', label: 'Running…', note: scope, icon: 'clock', color: 'blue' }]
-    if (parent) {
-      const group = groups[Number(parent.slice(1))]
-      return group ? children(group) : []
-    }
-    const rows: ViewItem[] = [{ id: 'all', label: 'Run All Tests', icon: 'branch', color: 'blue' }]
-    rows.push({ id: 'file', label: 'Run Test File', icon: 'file', color: 'blue' })
-    rows.push({ id: 'cursor', label: 'Run Test at Cursor', icon: 'dot', color: 'blue' })
-    if (previous.length) rows.push({ id: 'again', label: 'Run Again', icon: 'clock', color: 'blue' })
-    if (cases.some(c => c.state === 'fail')) {
-      rows.push({ id: 'failed', label: 'Rerun Failed Tests', icon: 'warning', color: 'yellow' })
-    }
-    if (summary) {
-      rows.push({ id: 'output', label: summary, icon: 'info', color: 'blue' })
-      rows.push({ id: 'scope', label: scope || 'Show Output', icon: 'dot', color: 'dim' })
-    }
-    const counts = new Map<string, number>()
-    for (const c of cases) counts.set(c.group, (counts.get(c.group) ?? 0) + 1)
-    for (const [i, group] of groups.entries()) {
-      if (rows.length >= 998) break
-      rows.push({ id: 'g' + i, label: group, note: String(counts.get(group)), expandable: groups.length > 1,
-        icon: 'folder', color: 'purple' })
-      if (groups.length === 1) {
-        rows.push(...children(group))
-      }
-    }
-    return rows
+    if (busy) return parent ? [] : [{ id: 'progress', label: 'Running…', note: scope, icon: 'clock', color: 'blue' }]
+    if (parent) return tree.get(parent) ?? []
+    if (!summary) return [{ id: 'empty', label: 'No results yet', icon: 'info', color: 'dim' }]
+    const failed = cases[0]?.state === 'fail' || summary === 'Run failed'
+    return [{ id: 'summary', label: summary, note: elapsed, icon: failed ? 'close' : incomplete ? 'warning' : cases.length ? 'check' : 'info',
+      color: failed ? 'red' : incomplete ? 'yellow' : cases.length ? 'green' : 'dim' }, ...(tree.get('') ?? [])]
   }
 
   for (const command of ['all', 'file', 'cursor', 'again', 'failed', 'special']) {
@@ -253,32 +341,50 @@ export function register(runner: Adapter): void {
   }
   commands.register('resultsView', { run: ctx => ctx.showView('results') })
   commands.register('output', {
-    run: ctx => show(ctx, runner.title + ' · Output', output || 'Run tests to see output.'),
+    async run(ctx) {
+      const log = ctx.output('Log')
+      if (!previous.length) await log.replace('Run tests to see output.')
+      await log.show()
+    },
   })
   commands.register('reset', { async run(ctx) {
     await ctx.prepareRun(true)
     await ui.notify('Save preference reset')
   } })
-  commands.register('clear', { async run() {
+  commands.register('clear', { async run(ctx) {
     if (busy) return ui.notify('A test run is in progress')
     reset()
     previous = []
+    await ctx.output(channel).clear()
+    await ctx.output('Log').clear()
     await ui.setProblems([])
     await update()
   } })
   views.register('results', {
+    buttons: () => [
+      { command: 'all', icon: 'play', disabled: busy },
+      { command: 'file', icon: 'file-play', disabled: busy },
+      { command: 'cursor', icon: 'cursor', disabled: busy },
+      { command: 'again', icon: 'refresh', disabled: busy || !previous.length },
+      { command: 'failed', icon: 'warning', disabled: busy || (!incomplete && cases[0]?.state !== 'fail') },
+      { command: 'output', icon: 'output' },
+      { command: 'clear', icon: 'trash', disabled: busy || !summary },
+    ],
     items: (_, parent) => items(parent),
     async open(ctx, id) {
-      if (['again', 'all', 'file', 'cursor', 'failed'].includes(id)) return execute(ctx, id)
-      const c = id.startsWith('c') ? cases[Number(id.slice(1))] : undefined
-      if (c) return show(ctx, c.name, c.log || c.state + '  ' + c.time)
-      if (id !== 'progress') await show(ctx, runner.title + ' · Output', output)
+      if (busy) return
+      const c = results.get(id)
+      if (c) return details(ctx, c)
+      if (id === 'summary') {
+        await writeReport(ctx)
+        await ctx.output(channel).show()
+      }
     },
     async action(ctx, id, action) {
-      const c = cases[Number(id.slice(1))]
-      if (!c) return
+      const c = results.get(id)
+      if (!c || busy) return
       if (action === 'run') return execute(ctx, 'one', c)
-      await show(ctx, c.name, c.log || c.state + '  ' + c.time)
+      await details(ctx, c)
     },
   })
 }

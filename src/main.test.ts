@@ -1,4 +1,4 @@
-import { assert, editor, items, openItem, run, runAction, test } from 'quack/test'
+import { assert, buttons, editor, items, openItem, run, runAction, test } from 'quack/test'
 
 const file = 'cart/price_test.go'
 const source = `package cart
@@ -72,32 +72,49 @@ test('file runs only this file, uncertain cursor needs separate consent', async 
   assert.equal(editor.targets, [fileTarget, fileTarget])
 })
 
+async function leaves(parent?: string): Promise<import('quack').ViewItem[]> {
+  const rows = await items('results', parent)
+  const list = rows.filter(r => !r.expandable)
+  for (const r of rows) if (r.expandable) list.push(...await leaves(r.id))
+  return list
+}
+
 test('failure is first, opens details and clears after a successful retry', async () => {
   open(3)
   editor.setProgram('all', { code: 1, output: fail })
   await run('all')
-  const rows = await items('results')
-  const row = rows.find(v => v.id === 'c0')!
+  const rows = await leaves()
+  const report = editor.output(editor.shownOutput!)
+  assert.ok(report.includes('1 failed') && report.includes('wrong') && report.includes(':4'))
+  const tools = await buttons('results')
+  assert.ok(tools.some(t => t.command === 'failed' && !t.disabled))
+  assert.ok(tools.some(t => t.command === 'file' && t.icon === 'file-play'))
+  const row = rows.find(v => v.color === 'red' && v.menu?.length)!
   assert.equal(row.color, 'red')
-  assert.ok(rows.some(v => v.id === 'failed'))
+  assert.ok((await items('results')).some(v => v.expandable && v.expanded))
   assert.equal(editor.problems[0]?.path, file)
   assert.equal(editor.problems[0]?.position.line, 3)
   await openItem('results', row.id)
-  assert.ok(editor.pages[0]?.markdown.includes('wrong'))
+  assert.ok(editor.output(editor.shownOutput!).includes('wrong'))
   await runAction('results', row.id, 'details')
   await run('output')
-  assert.ok(editor.pages[2]?.markdown.includes('wrong'))
+  assert.equal(editor.shownOutput, 'Log')
+  assert.ok(editor.output('Log').includes('wrong'))
+  assert.equal(editor.pages, [])
   editor.setProgram('one', { output: pass })
   await run('failed')
   assert.equal(editor.targets[1], target)
   assert.equal(editor.problems, [])
-  await runAction('results', 'c0', 'run')
+  assert.equal((await leaves()).find(r => r.menu?.length)?.id, row.id)
+  const retry = (await leaves()).find(v => v.menu?.length)!
+  await runAction('results', retry.id, 'run')
   assert.equal(editor.targets[2], target)
   await run('resultsView')
   await run('clear')
   await run('reset')
   assert.equal(editor.status, null)
-  assert.ok(!(await items('results')).some(v => v.id === 'again'))
+  assert.equal(editor.output('Log'), '')
+  assert.ok((await buttons('results')).some(v => v.command === 'again' && v.disabled))
 })
 
 test('truncation and empty runs cannot be mistaken for success', async () => {
@@ -114,9 +131,25 @@ test('truncation and empty runs cannot be mistaken for success', async () => {
 
 test('command failure without test names requires consent for the whole suite', async () => {
   editor.setProgram('all', { code: 2, output: 'could not compile' })
-  await openItem('results', 'all')
+  await run('all')
   editor.answer('Cancel')
   await run('failed')
   assert.equal(editor.executed, ['all'])
   assert.ok(editor.status?.text.includes('1 failed'))
+})
+
+test('files and suites expand independently', async () => {
+  open(3)
+  editor.setFile('cart/fee_test.go', 'func TestFee(t *testing.T) {}')
+  editor.setProgram('all', { output: pass + event('pass', 'TestFee') })
+  await run('all')
+  const pkg = (await items('results')).find(v => v.expandable)!
+  const files = await items('results', pkg.id)
+  assert.equal(files.map(v => v.label), ['price_test.go', 'fee_test.go'])
+  const suite = (await items('results', files[0]!.id))[0]!
+  assert.ok(suite.expandable)
+  const children = await items('results', suite.id)
+  assert.equal(children.length, 1)
+  assert.equal(children[0]?.color, 'green')
+  assert.equal((await items('results', files[1]!.id)).length, 1)
 })

@@ -4,13 +4,13 @@
 
 Run a Go package, a file or a single subtest from Quack. See failures first, jump to the assertion, fix it and run just the failures again.
 
-![Go Tests shows a failing shipping subtest and its source line in Problems](assets/go-tests-results-2x.png)
+![Go Tests shows nested shipping tests and a linked failure in Output](assets/go-tests-native-summary-2x.png)
 
 Right-click a Go test file (`_test.go`) in the file tree or right-click its tab and choose **Run Test File**. You can leave another file active.
 
 ## Install
 
-Use [Quack 0.43.0](https://github.com/QuackEditor/Quack/releases/tag/v0.43.0) or later with a local project. Go Tests requires extension API 4.
+Use a local project and a Quack build with extension API 11.
 
 1. Open **Settings → Extensions**, search for **Go Tests** (`quack.go-tests`) and choose **Install**.
 2. Open the command palette with `Ctrl+Shift+P` and type **Go Tests**.
@@ -62,7 +62,7 @@ func TestShipping(t *testing.T) {
 | Clear Results | Clear the last run, Problems and the status entry. |
 | Reset Save Preference | Ask again when this project has unsaved changes. |
 
-The sidebar shows progress, failures, passes, skips and durations when the runner reports them. Click a test for details or right-click for **Run This Test**. Use **Extensions: Cancel Running Commands** to stop a run.
+Use the buttons in the sidebar header to run all tests, a file or the test at the cursor. Hover for labels. More actions appear under **…**. Expand files and suites to see individual tests. The first failing branch opens automatically. Click a test for details in **Output**, or right-click for **Run This Test**. Click the summary to return to the report. Choose **Log** in the channel menu for the full captured transcript. Click a linked failure location to jump to the assertion. Use **Extensions: Cancel Running Commands** to stop a run.
 
 ## Drafts and permissions
 
@@ -74,7 +74,7 @@ If the saved file differs at the cursor or the runner cannot identify a unique t
 
 ## Go behavior and troubleshooting
 
-- **Run Test File** discovers top-level tests, examples and fuzz seeds in the saved `_test.go` file. It filters names with `-run` inside the package so adjacent helpers and source files still compile. **Run All Tests** uses `go test -json -fullpath ./...`.
+- **Run Test File** discovers top-level tests, examples and fuzz seeds in the saved `_test.go` file. It filters names with `-run` inside the package so adjacent helpers and source files still compile. Project runs use a bounded search for test declarations. When a file cannot be identified, the test stays under its package. **Run All Tests** uses `go test -json -fullpath ./...`.
 - **Run Test at Cursor** follows literal `t.Run` names, normalizes spaces and anchors slash-separated components. Computed or uncertain names can require a wider parent or file run. Go still executes parent setup. This command does not start a fuzzing campaign.
 - **Missing package or no results?** Open the module containing `go.mod` and check build constraints. A renamed or filtered test can yield no results. A build failure without an exact test name offers a wider retry. Workspace and nested module paths can require opening the module directly.
 - **Race detector unavailable?** Check `go test -race ./...` in a terminal with the required platform toolchain and cgo enabled. **Show Output** includes build messages and test logs from Go’s JSON events.

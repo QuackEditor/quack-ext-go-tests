@@ -3,8 +3,8 @@ import type { CommandContext, ExecResult, Problem } from 'quack'
 import { endsAt, expand, lineSpan, mask, register } from './runner'
 import type { Case, Job } from './runner'
 
-function single(path: string, name: string): Job {
-  return { program: 'one', label: name, target: { path, names: name.split('/') } }
+function single(path: string, name: string, file?: string): Job {
+  return { program: 'one', label: name, file, target: { path, names: name.split('/') } }
 }
 
 // Keep the entire package in the build. Passing only the _test.go file
@@ -38,14 +38,14 @@ export async function fromFile(ctx: CommandContext, file: string, text: string,
     const duplicate = literal && seen.has(literal)
     if (literal) seen.add(literal)
     if (open > end || endsAt(code, open, '(', ')') < start) continue
-    if (open >= parentEnd) return expand(ctx, 'Several subtests share this line', single(path, current[1]!))
+    if (open >= parentEnd) return expand(ctx, 'Several subtests share this line', single(path, current[1]!, file))
     parentEnd = endsAt(code, open, '(', ')')
     if (!literal || duplicate || literal.includes('/')) {
-      return expand(ctx, 'Cannot isolate this subtest', single(path, name))
+      return expand(ctx, 'Cannot isolate this subtest', single(path, name, file))
     }
     name += '/' + literal
   }
-  return single(path, name)
+  return single(path, name, file)
 }
 
 function diagnostic(log: string, dir?: string): Problem | undefined {
@@ -60,7 +60,7 @@ function diagnostic(log: string, dir?: string): Problem | undefined {
 }
 
 type Event = { Action: string; Package?: string; ImportPath?: string; Test?: string; Elapsed?: number; Output?: string }
-export async function parse(res: ExecResult, job: Job): Promise<Case[]> {
+export async function parse(res: ExecResult, job: Job, transcript?: string[]): Promise<Case[]> {
   const tests = new Map<string, Case>()
   const parents = new Set<string>()
   const logs = new Map<string, string>()
@@ -79,14 +79,19 @@ export async function parse(res: ExecResult, job: Job): Promise<Case[]> {
   let count = 0
   for (const line of res.output.split('\n')) {
     if (++count % 600 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0))
-    if (!line.startsWith('{')) continue
+    if (!line.startsWith('{')) {
+      if (line) transcript?.push(line + '\n')
+      continue
+    }
     let e: Event
     try {
       e = JSON.parse(line) as Event
     }
     catch {
+      transcript?.push(line + '\n')
       continue
     }
+    if (e.Output) transcript?.push(e.Output)
     const group = e.Package || e.ImportPath?.split(' ')[0] || ''
     if (!group) continue
     if (!e.Test) {
@@ -113,6 +118,8 @@ export async function parse(res: ExecResult, job: Job): Promise<Case[]> {
     if (job.program === 'one' && c.state === 'pass' && job.label.startsWith(c.name + '/')) continue
     if (parents.has(key) && !c.problem) continue
     if (c.state === 'fail') packages.delete(c.group)
+    c.file = job.program === 'file' ? job.label : job.file
+    if (c.job) c.job.file = c.file
     list.push(c)
   }
   for (const group of packages) {
@@ -123,15 +130,42 @@ export async function parse(res: ExecResult, job: Job): Promise<Case[]> {
   return list
 }
 
+// Go reports packages, not filenames. Match declarations by package directory
+// and top-level name in one bounded disk scan. Keep unknown tests in the package.
+async function locate(ctx: CommandContext, cases: Case[]) {
+  const files = new Map<string, string>()
+  try {
+    const hits = await ctx.searchText('^func[ \\t]+(Test|Fuzz|Example)', { regex: true })
+    for (const { path, excerpt } of hits.items) {
+      if (!path.endsWith('_test.go')) continue
+      const name = /^func\s+([^\s(]+)/.exec(excerpt)?.[1]
+      if (!name) continue
+      const key = path.slice(0, path.lastIndexOf('/') + 1) + name
+      files.set(key, files.has(key) ? '' : path)
+    }
+  }
+  catch {
+    ctx.signal.throwIfAborted()
+    return
+  }
+  for (const c of cases) {
+    const dir = c.job?.target?.path
+    if (!dir) continue
+    const key = (dir === '.' ? '' : dir + '/') + c.name.split('/')[0]
+    c.file = files.get(key) || undefined
+    if (c.job) c.job.file = c.file
+  }
+}
+
+function details(c: Case): string {
+  // Keep Go's run markers and absolute paths in Log. The view already
+  // labels the selected test and links the first diagnostic.
+  return c.log.split('\n').filter(line => !/^(?:=== (?:RUN|PAUSE|CONT|NAME)|\s*--- (?:PASS|FAIL|SKIP):)/.test(line))
+    .map(line => c.problem && line.includes(c.problem.path + ':') ? line.replace(/^\s*.+?\.go:\d+:(?:\d+:)?\s*/, '') : line)
+    .join('\n')
+}
+
 export function activate(): void {
-  register({ title: 'Go', separator: '/', output(text) {
-    return text.split('\n').map(line => {
-      try {
-        return (JSON.parse(line) as Event).Output ?? ''
-      }
-      catch {
-        return line + '\n'
-      }
-    }).join('')
-  }, special: 'All Tests with Race Detector', fromFile, parse })
+  register({ title: 'Go', locate, details, separator: '/', structuredLog: true,
+    special: 'All Tests with Race Detector', fromFile, parse })
 }
