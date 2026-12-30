@@ -91,6 +91,7 @@ export function register(runner: Adapter): void {
   let elapsed = ''
   const tree = new Map<string, ViewItem[]>()
   const results = new Map<string, Case>()
+  const suites = new Map<string, Case>()
 
   function line(c: Case): string {
     const status = c.state === 'pass' ? '32m✓' : c.state === 'skip' ? '33m–' : '31m×'
@@ -160,6 +161,7 @@ export function register(runner: Adapter): void {
     cases = []
     tree.clear()
     results.clear()
+    suites.clear()
     elapsed = ''
     incomplete = false
   }
@@ -352,7 +354,10 @@ export function register(runner: Adapter): void {
           node.test = c
           results.set(id, c)
         }
-        else nodes.set(key, node)
+        else {
+          nodes.set(key, node)
+          if (icon === 'branch' && c.file) suites.set(id, c)
+        }
       }
       node.count++
       if (c.state === 'fail') node.failures++
@@ -381,7 +386,7 @@ export function register(runner: Adapter): void {
           const note = n.failures ? n.failures + ' failed' : incomplete ? 'Incomplete'
             : !passed ? n.skipped + ' skipped'
             : passed + ' passed' + (n.skipped ? ' · ' + n.skipped + ' skipped' : '')
-          return { ...base, expandable: true, expanded: n.failures > 0 || parent.children.length === 1,
+          return { ...base, expandable: true, openOnClick: suites.has(n.id), expanded: n.failures > 0 || parent.children.length === 1,
             note, icon: n.icon, color: n.failures ? 'red' : incomplete ? 'yellow' : passed ? 'green' : 'dim' }
         }
         return { ...base, note: c.time,
@@ -447,7 +452,16 @@ export function register(runner: Adapter): void {
     items: (_, parent) => items(parent),
     async open(ctx, id) {
       if (busy) return
-      const c = results.get(id)
+      const c = results.get(id) ?? suites.get(id)
+      if (c?.file) {
+        try {
+          await ctx.open(c.file, { symbol: c.name.split(runner.separator, 1)[0]! })
+          return
+        }
+        catch (error) {
+          if (!(error instanceof QuackError) || error.code !== 'NotFound') throw error
+        }
+      }
       if (c) return details(ctx, c)
       if (id === 'summary') {
         await writeReport(ctx)

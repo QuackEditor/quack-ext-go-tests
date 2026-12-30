@@ -10,7 +10,7 @@ Right-click a Go test file (`_test.go`) in the file tree or right-click its tab 
 
 ## Install
 
-Use a local project and a Quack build with extension API 11.
+Use a local project and a Quack build with extension API 13.
 
 1. Open **Settings → Extensions**, search for **Go Tests** (`quack.go-tests`) and choose **Install**.
 2. Open the command palette with `Ctrl+Shift+P` and type **Go Tests**.
@@ -64,7 +64,7 @@ func TestShipping(t *testing.T) {
 
 While Go runs, the sidebar shows the latest test activity, running totals and the 50 most recent results. The output panel shows elapsed time even during a quiet build. The grouped tree appears when the run finishes.
 
-Use the buttons in the sidebar header to run all tests, a file or the test at the cursor. Hover for labels. More actions appear under **…**. Expand files and suites to see individual tests. The first failing branch opens automatically. Click a test for details in **Output**, or right-click for **Run This Test**. Click the summary to return to the report. Choose **Log** in the channel menu to follow the live transcript. Click a linked failure location to jump to the assertion. Use **Extensions: Cancel Running Commands** to stop a run.
+Use the buttons in the sidebar header to run all tests, a file or the test at the cursor. Hover for labels. More actions appear under **…**. Expand files and suites to see individual tests. The first failing branch opens automatically. Click a test or subtest to jump to its Go function. Use the arrow beside a test to expand its subtests. Right-click a result for **Show Details** in **Output** or **Run This Test**. If the file is unknown, clicking shows details. Click the summary to return to the report. Choose **Log** in the channel menu to follow the live transcript. Click a linked failure location to jump to the assertion. Use **Extensions: Cancel Running Commands** to stop a run.
 
 ## Drafts and permissions
 
