@@ -1,4 +1,16 @@
 import { assert, buttons, editor, items, openItem, run, runAction, test } from 'quack/test'
+import { duration } from './runner'
+
+test('durations use compact units and carry rounded seconds into minutes', () => {
+  assert.equal(duration(35), '35ms')
+  assert.equal(duration(1000), '1s')
+  assert.equal(duration(11320), '11.3s')
+  assert.equal(duration(59949), '59.9s')
+  assert.equal(duration(59950), '1m')
+  assert.equal(duration(72000), '1m 12s')
+  assert.equal(duration(113547), '1m 54s')
+  assert.equal(duration(119999), '2m')
+})
 
 const file = 'cart/price_test.go'
 const source = `package cart
@@ -165,4 +177,12 @@ test('All Tests retains failures and subtests across streamed batches', async ()
   assert.ok(editor.status?.text.includes('1 failed · 1 passed'))
   assert.equal(editor.problems[0]?.path, file)
   assert.equal(editor.problems[0]?.position.line, 3)
+})
+
+test('individual test durations use the same units as the summary', async () => {
+  open(3)
+  editor.setProgram('all', { output: JSON.stringify({ Package: 'shop/cart', Action: 'pass', Test: 'TestSlow', Elapsed: 72 }) + '\n' })
+  await run('all')
+  const rows = await leaves()
+  assert.ok(rows.some(row => row.note === '1m 12s'))
 })

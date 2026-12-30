@@ -1,6 +1,15 @@
 import { commands, documents, project, QuackError, ui, views } from 'quack'
 import type { CommandContext, Problem, ProgramTarget, ViewItem } from 'quack'
 
+export function duration(ms: number): string {
+  if (ms < 1000) return Math.round(ms * 100) / 100 + 'ms'
+  const tenths = Math.round(ms / 100)
+  if (tenths < 600) return tenths / 10 + 's'
+  const seconds = Math.round(ms / 1000)
+  const rest = seconds % 60
+  return Math.floor(seconds / 60) + 'm' + (rest ? ' ' + rest + 's' : '')
+}
+
 export type Job = { program: string; label: string; target?: ProgramTarget; file?: string }
 export type Case = {
   group: string
@@ -253,13 +262,14 @@ export function register(runner: Adapter): void {
         let painting: Promise<void> | undefined
         let lastSecond = -1
         async function paint() {
-          const seconds = Math.floor((Date.now() - start) / 1000)
+          const ms = Date.now() - start
+          const seconds = Math.floor(ms / 1000)
           if (!changed && seconds === lastSecond) return
           lastSecond = seconds
           const refresh = changed
           changed = false
           summary = totals.pass + ' passed · ' + totals.fail + ' failed · ' + totals.skip + ' skipped'
-          const title = 'Running ' + scope + '…  ' + seconds + ' s'
+          const title = 'Running ' + scope + '…  ' + duration(ms)
           await out.replace([title, summary, current, ...recent.map(line)].join('\n').slice(0, 60000))
           if (refresh) await update()
         }
@@ -294,7 +304,7 @@ export function register(runner: Adapter): void {
         }
       }
       cases.sort((a, b) => order[a.state] - order[b.state])
-      elapsed = Date.now() - start + ' ms'
+      elapsed = duration(Date.now() - start)
       if (runner.locate && cases.length && plan.some(j => !j.target)) await runner.locate(ctx, cases)
       await indexResults()
       const bad = cases.filter(c => c.state === 'fail').length
