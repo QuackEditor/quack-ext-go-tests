@@ -107,8 +107,9 @@ test('failure is first, opens details and clears after a successful retry', asyn
   assert.equal(editor.problems[0]?.path, file)
   assert.equal(editor.problems[0]?.position.line, 3)
   await openItem('results', row.id)
-  assert.ok(editor.output(editor.shownOutput!).includes('wrong'))
+  assert.equal(editor.opened, [{ path: file, position: { symbol: 'TestCart' } }])
   await runAction('results', row.id, 'details')
+  assert.ok(editor.output(editor.shownOutput!).includes('wrong'))
   await run('output')
   assert.equal(editor.shownOutput, 'Log')
   assert.ok(editor.output('Log').includes('wrong'))
@@ -159,7 +160,15 @@ test('files and suites expand independently', async () => {
   const files = await items('results', pkg.id)
   assert.equal(files.map(v => v.label), ['price_test.go', 'fee_test.go'])
   const suite = (await items('results', files[0]!.id))[0]!
-  assert.ok(suite.expandable)
+  assert.ok(suite.expandable && suite.openOnClick)
+  assert.ok(!pkg.openOnClick && !files[0]!.openOnClick)
+  await openItem('results', suite.id)
+  const fee = (await items('results', files[1]!.id))[0]!
+  await openItem('results', fee.id)
+  assert.equal(editor.opened, [
+    { path: file, position: { symbol: 'TestCart' } },
+    { path: 'cart/fee_test.go', position: { symbol: 'TestFee' } },
+  ])
   const children = await items('results', suite.id)
   assert.equal(children.length, 1)
   assert.equal(children[0]?.color, 'green')
@@ -213,4 +222,22 @@ test('failures override passes and incomplete results never turn green', async (
   await run('all')
   const partial = (await items('results')).find(v => v.expandable)!
   assert.equal([partial.color, partial.note], ['yellow', 'Incomplete'])
+})
+
+test('file runs open the exact test in the selected file', async () => {
+  open(0)
+  editor.setProgram('file', { output: event('pass', 'TestTax') })
+  await run('file')
+  const row = (await leaves()).find(v => v.label === 'TestTax')!
+  await openItem('results', row.id)
+  assert.equal(editor.opened, [{ path: file, position: { symbol: 'TestTax' } }])
+})
+
+test('unlocated tests still show details', async () => {
+  editor.setProgram('all', { output: event('pass', 'TestUnknown') })
+  await run('all')
+  const row = (await leaves()).find(v => v.label === 'TestUnknown')!
+  await openItem('results', row.id)
+  assert.equal(editor.opened, [])
+  assert.ok(editor.output(editor.shownOutput!).includes('TestUnknown'))
 })

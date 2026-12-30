@@ -14,7 +14,7 @@
   "screenshots": [
     "assets/go-tests-native-summary-2x.png"
   ],
-  "api": 11,
+  "api": 13,
   "main": "src/main.ts",
   "commands": {
     "resultsView": { "title": "Open Test Results" },
