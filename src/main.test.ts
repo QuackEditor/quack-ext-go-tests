@@ -186,3 +186,31 @@ test('individual test durations use the same units as the summary', async () => 
   const rows = await leaves()
   assert.ok(rows.some(row => row.note === '1m 12s'))
 })
+
+test('group icons summarize descendants before expansion', async () => {
+  open(3)
+  editor.setFile('cart/fee_test.go', 'func TestFee(t *testing.T) {}')
+  editor.setProgram('all', { output: pass + event('skip', 'TestFee') })
+  await run('all')
+  const pkg = (await items('results')).find(v => v.expandable)!
+  assert.equal([pkg.icon, pkg.color, pkg.note], ['folder', 'green', '1 passed · 1 skipped'])
+  const files = await items('results', pkg.id)
+  assert.equal(files.map(v => [v.icon, v.color, v.note, !!v.expanded]), [
+    ['file', 'green', '1 passed', false],
+    ['file', 'dim', '1 skipped', false],
+  ])
+  const suite = (await items('results', files[0]!.id))[0]!
+  assert.equal([suite.icon, suite.color, suite.note], ['branch', 'green', '1 passed'])
+})
+
+test('failures override passes and incomplete results never turn green', async () => {
+  open(3)
+  editor.setProgram('all', { code: 1, output: fail })
+  await run('all')
+  const pkg = (await items('results')).find(v => v.expandable)!
+  assert.equal([pkg.color, pkg.note], ['red', '1 failed'])
+  editor.setProgram('all', { truncated: true, output: pass })
+  await run('all')
+  const partial = (await items('results')).find(v => v.expandable)!
+  assert.equal([partial.color, partial.note], ['yellow', 'Incomplete'])
+})
