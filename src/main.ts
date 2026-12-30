@@ -1,6 +1,6 @@
 import { project } from 'quack'
 import type { CommandContext, Problem } from 'quack'
-import { endsAt, expand, lineSpan, mask, register } from './runner'
+import { duration, endsAt, expand, lineSpan, mask, register } from './runner'
 import type { Case, Job, Progress } from './runner'
 
 function single(path: string, name: string, file?: string): Job {
@@ -118,7 +118,7 @@ async function parser(job: Job, progress: Progress) {
       if (e.Output) item.log = keep(item.log, e.Output)
       if (e.Action === 'pass' || e.Action === 'skip' || e.Action === 'fail') {
         item.state = e.Action
-        if (e.Elapsed !== undefined) item.time = Math.round(e.Elapsed * 1000) + ' ms'
+        if (e.Elapsed !== undefined) item.time = duration(Math.round(e.Elapsed * 1000))
         const path = directory(group)
         if (path) item.job = single(path, e.Test)
         if (e.Action === 'fail') item.problem = diagnostic(item.log, path)
