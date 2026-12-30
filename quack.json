@@ -2,7 +2,7 @@
   "$schema": "./.quack/manifest.schema.json",
   "id": "quack.go-tests",
   "name": "Go Tests",
-  "version": "0.2.0",
+  "version": "0.4.1",
   "description": "Run Go tests and subtests by package, file or cursor. Rerun failures and check for races.",
   "author": "QuackEditor",
   "license": "MIT",
