@@ -334,9 +334,9 @@ export function register(runner: Adapter): void {
 
   // Index once per run. Expanding a node returns only its immediate children.
   async function indexResults() {
-    type Branch = { id: string; label: string; icon: 'folder' | 'file' | 'branch'; count: number; failures: number; children: Branch[]; test?: Case }
+    type Branch = { id: string; label: string; icon: 'folder' | 'file' | 'branch'; count: number; failures: number; skipped: number; children: Branch[]; test?: Case }
     const nodes = new Map<string, Branch>()
-    const root: Branch = { id: '', label: '', icon: 'folder', count: 0, failures: 0, children: [] }
+    const root: Branch = { id: '', label: '', icon: 'folder', count: 0, failures: 0, skipped: 0, children: [] }
     nodes.set('', root)
     let serial = 0
     function add(parent: Branch, name: string, c: Case, icon: Branch['icon'], leaf = false) {
@@ -345,8 +345,9 @@ export function register(runner: Adapter): void {
       let node = leaf ? undefined : nodes.get(key)
       if (!node) {
         const id = key.length <= 200 && !results.has(key) ? key : '#' + serial++
-        node = { id, label: name, icon, count: 0, failures: 0, children: [] }
+        node = { id, label: name, icon, count: 0, failures: 0, skipped: 0, children: [] }
         parent.children.push(node)
+        if (parent.children.length > 990) incomplete = true
         if (leaf) {
           node.test = c
           results.set(id, c)
@@ -355,6 +356,7 @@ export function register(runner: Adapter): void {
       }
       node.count++
       if (c.state === 'fail') node.failures++
+      if (c.state === 'skip') node.skipped++
       return node
     }
     for (let i = 0; i < cases.length; i++) {
@@ -371,13 +373,17 @@ export function register(runner: Adapter): void {
     let count = 0
     for (const parent of nodes.values()) {
       if (++count % 400 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0))
-      if (parent.children.length > 990) incomplete = true
       tree.set(parent.id, parent.children.slice(0, 990).map(n => {
         const c = n.test
         const base = { id: n.id, label: n.label.slice(0, 180) }
-        if (!c) return { ...base, expandable: true, expanded: n.failures > 0 || parent.children.length === 1,
-          note: n.failures ? n.failures + ' failed' : String(n.count),
-          icon: n.icon, color: n.failures ? 'red' : 'dim' }
+        if (!c) {
+          const passed = n.count - n.failures - n.skipped
+          const note = n.failures ? n.failures + ' failed' : incomplete ? 'Incomplete'
+            : !passed ? n.skipped + ' skipped'
+            : passed + ' passed' + (n.skipped ? ' · ' + n.skipped + ' skipped' : '')
+          return { ...base, expandable: true, expanded: n.failures > 0 || parent.children.length === 1,
+            note, icon: n.icon, color: n.failures ? 'red' : incomplete ? 'yellow' : passed ? 'green' : 'dim' }
+        }
         return { ...base, note: c.time,
           icon: c.state === 'pass' ? 'check' : c.state === 'fail' ? 'close' : 'clock',
           color: c.state === 'pass' ? 'green' : c.state === 'fail' ? 'red' : 'dim',
